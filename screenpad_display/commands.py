@@ -20,7 +20,6 @@ from .actions import (
 from .common import (
     ACTIVE_FLAG,
     BACKLIGHT,
-    BL_POWER_ON,
     DRM_CLASS,
     DRM_EDID_FIRMWARE,
     EDID_FIRMWARE_PARAM,
@@ -42,6 +41,7 @@ from .lockdown import (
     locked_down,
     runtime_edid_firmware,
 )
+from .polarity import is_dark, polarity
 from .system import check_dmi, read_bytes, read_text, require_root
 
 
@@ -78,8 +78,8 @@ def cmd_replug(env, args):
     if args.if_active and not os.path.exists(env.path(ACTIVE_FLAG)):
         return 0
     require_root(env)
-    # bl_power 0 while active: 'screenpad dark' turned it off (on and replug
-    # end at 4), so --keep-dark leaves it dark.
+    # bl_power at its dark value while active: 'screenpad dark' turned it off
+    # (on and replug end at the lit value), so --keep-dark leaves it dark.
     keep_dark = args.keep_dark and is_dark(env)
     locked = locked_down(env)
     deadline = env.clock() + args.wait
@@ -102,10 +102,6 @@ def cmd_replug(env, args):
     set_active(env, True)
     log("%s replugged and %s" % (target.connector, "kept dark" if keep_dark else "lit"))
     return 0
-
-
-def is_dark(env):
-    return read_text(env.path(BACKLIGHT, "bl_power")) == str(BL_POWER_ON)
 
 
 def panel_access(env, action):
@@ -136,6 +132,14 @@ def cmd_dark(env, args):
     check_dmi(env)
     panel_access(env, lambda: darken(env))
     log("darkened")
+    return 0
+
+
+def cmd_polarity(env, args):
+    """Print the bl_power values for lit and dark on this kernel, for the touch bar."""
+    check_dmi(env)
+    pol = polarity(env)
+    print("lit=%s dark=%s kernel=%s" % (pol.lit, pol.dark, pol.name))
     return 0
 
 
@@ -205,6 +209,8 @@ def cmd_status(env, args):
             "backlight:  bl_power=%s brightness=%s/%s"
             % tuple(read_text(os.path.join(bl, f)) for f in ("bl_power", "brightness", "max_brightness"))
         )
+        pol = polarity(env)
+        out.append("polarity:   %s (bl_power %s lit, %s dark)" % (pol.name, pol.lit, pol.dark))
     else:
         out.append("backlight:  missing (%s)" % bl)
     try:

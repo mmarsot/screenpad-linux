@@ -40,9 +40,12 @@ SEND_EVENTS = "send-events"
 GSETTINGS = ("gsettings",)
 SCREENPAD = ("/usr/local/sbin/screenpad",)
 BL_POWER = "/sys/class/backlight/asus_screenpad/bl_power"
-# bl_power after 'screenpad on', 'replug' and 'light' (the panel lit); 'dark'
-# and 'off' leave 0.
-LIT = "4"
+# What bl_power reads when the panel is lit depends on the kernel's asus-wmi
+# (4 before Ubuntu 7.0.0-45, 0 since), so 'screenpad polarity' says it:
+# "lit=0 dark=4 kernel=fixed". How long to wait before asking again after it
+# failed, and for how long to let it run.
+POLARITY_RETRY = 30.0
+POLARITY_TIMEOUT = 10.0
 # How long after a press GNOME's own flip of the setting may take to show.
 FLIP_WAIT = 1.0
 # How often to look again for the hotkeys device or restart the monitor.
@@ -216,22 +219,52 @@ class TouchpadSetting:
 
 
 class Panel:
-    """The ScreenPad's display: lit when bl_power reads 4, changed by 'screenpad light' or 'dark'."""
+    """The ScreenPad's display: lit when bl_power reads what 'screenpad polarity' says.
 
-    def __init__(self, power=BL_POWER, command=SCREENPAD):
+    Changed by 'screenpad light' or 'dark'."""
+
+    def __init__(self, power=BL_POWER, command=SCREENPAD, clock=time.monotonic):
         self.power = power
         self.command = list(command)
+        self.clock = clock
+        self.lit_value: str | None = None
+        self.polarity_at = 0.0
         self.child: subprocess.Popen | None = None
         self.child_on = False
         self.queued: bool | None = None
 
+    def polarity(self):
+        """What bl_power reads while the panel is lit, asked of the display CLI once; None until it answers."""
+        if self.lit_value is None and self.clock() >= self.polarity_at:
+            self.lit_value = self.ask_polarity()
+            if self.lit_value is None:
+                self.polarity_at = self.clock() + POLARITY_RETRY
+        return self.lit_value
+
+    def ask_polarity(self):
+        argv = self.command + ["polarity"]
+        try:
+            done = subprocess.run(
+                argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=POLARITY_TIMEOUT
+            )
+        except (OSError, subprocess.TimeoutExpired) as e:
+            warn("%s: %s" % (" ".join(argv), e))
+            return None
+        for word in done.stdout.split():
+            if word.startswith("lit=") and not done.returncode:
+                return word[4:]
+        warn("%s gave no answer (exit %d)" % (" ".join(argv), done.returncode))
+        return None
+
     def lit(self):
-        """What bl_power says; True when it cannot be read, so the bar keeps working without it."""
+        """What bl_power says; True when it or the polarity cannot be read, so the bar keeps working without them."""
         try:
             with open(self.power) as f:
-                return f.read().strip() == LIT
+                value = f.read().strip()
         except OSError:
             return True
+        lit = self.polarity()
+        return True if lit is None else value == lit
 
     def busy(self):
         self.poll()

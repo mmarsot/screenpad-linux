@@ -128,7 +128,7 @@ What was checked on the hardware:
 - **Secure Boot needs a boot parameter.** With Secure Boot on, the kernel is in lockdown and refuses the debugfs EDID override. The EDID is then loaded through the kernel's `drm.edid_firmware` parameter, which `sudo screenpad grub apply` adds to GRUB and `sudo screenpad grub remove` takes out again. The tool never changes Secure Boot itself. Details: [Secure Boot](docs/display.md#secure-boot-kernel-lockdown).
 - **NVIDIA proprietary driver only.** The ScreenPad hangs off the NVIDIA GPU's HDMI output, and only the proprietary driver (with nvidia-drm) was tested. GNOME renders on the Intel GPU and copies each frame to the NVIDIA output, which costs some CPU/GPU time.
 - **The EDID comes from another model.** DDC did not answer on the tested unit, so the guide uses the UX580 EDID published by the GlassPad project. It worked on the tested UX480FD; other units may differ.
-- **Brightness is fixed.** Any write to the ScreenPad's `brightness` darkens the panel (the firmware's power calls are inverted on this model), so leave the ScreenPad brightness alone.
+- **Brightness is fixed.** On kernels without the asus-wmi fix (Ubuntu before 7.0.0-45) any write to the ScreenPad's `brightness` darkens the panel (the firmware's power calls are inverted on this model), so leave the ScreenPad brightness alone.
 - **The touch bar needs GNOME Shell 50 on Wayland and a re-login.** The bar is drawn by a GNOME Shell extension that declares GNOME 50 only. GNOME loads a new or updated extension only at login, so log out and in after installing or updating it.
 - **The touch bar needs group `input`.** The daemon reads the touchpad directly, so your user must be in group `input`, which can read every input device, keyboards included.
 - **Touch bar keys go to the focused window,** like typing. The default Push to talk button sends Alt+K. That is an example set up for [Claude Code's voice dictation](https://code.claude.com/docs/en/voice-dictation) (see [Push to talk](docs/configuration.md#push-to-talk)); set your own app's key in the config.
@@ -139,7 +139,7 @@ What was checked on the hardware:
 | Problem | Where to look |
 |---|---|
 | `unsupported machine` | Your laptop is not a UX480FD; see [above](#supported-hardware-and-what-was-tested) |
-| The panel stays dark | `echo 4 \| sudo tee /sys/class/backlight/asus_screenpad/bl_power` or `sudo screenpad replug` relights it; see [If the panel stays dark](docs/display.md#if-the-panel-stays-dark) |
+| The panel lights for a second, then goes dark, or stays dark | `screenpad light`, or `sudo screenpad replug`, relights it (by hand `echo 0` on Ubuntu 7.0.0-45 and later, `echo 4` before); see [If the panel stays dark](docs/display.md#if-the-panel-stays-dark) |
 | `has no EDID after forcing it on` | With Secure Boot on, apply the boot parameter (`sudo screenpad grub apply`, reboot); see [If nvidia-drm does not take it](docs/display.md#if-nvidia-drm-does-not-take-it) |
 | The ScreenPad shows sideways or upside down | Rotate it in Settings > Displays; see [GNOME placement](docs/display.md#gnome-placement) |
 | No touch bar, or it misbehaves | `screenpad-touchbar status`, then the [touch bar troubleshooting](docs/touchbar.md#troubleshooting) table |

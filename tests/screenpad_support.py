@@ -29,6 +29,16 @@ NVIDIA_PCI = "0000:02:00.0"
 INTEL_PCI = "0000:00:02.0"
 
 
+RELEASE = "7.0.0-48-generic"
+
+
+# Where the installed asus-wmi is, and what tells the two kernels' apart: only
+# the fixed module has the warning for a bl_power value that is not 0 or 4.
+MODULE_PATH = "lib/modules/%s/kernel/drivers/platform/x86/asus-wmi.ko" % RELEASE
+LEGACY_MODULE = "asus_wmi: Failed to set screenpad backlight\n"
+FIXED_MODULE = LEGACY_MODULE + "Invalid screenpad backlight power state: %d\n"
+
+
 PARAM = "drm.edid_firmware=HDMI-A-2:screenpad/edid.bin"
 
 
@@ -96,8 +106,11 @@ class FakeSys:
         connectors=("HDMI-A-2",),
         lockdown=None,
         cmdline=CMDLINE,
+        module=LEGACY_MODULE,
     ):
         self.root = root
+        if module is not None:
+            self.write(MODULE_PATH, module)
         if lockdown:
             modes = ("none", "integrity", "confidentiality")
             self.write(
@@ -185,15 +198,20 @@ class FakeAsusWmi:
     lights the panel and makes the firmware report unpowered; any
     SCREENPAD_LIGHT darkens it and makes the firmware report powered.
 
+    With fixed=True it is Ubuntu 7.0.0-45's asus-wmi instead: bl_power 0 sends
+    POWER=1 then LIGHT (the panel is on), 4 sends POWER=0 (off), whatever the
+    firmware reports; the calls are recorded as "ON" and "OFF".
+
     It also stands in for a compositor: forcing the connector on enables it
     after compositor_delay seconds (never if None), and off/detect disable it.
     """
 
-    def __init__(self, sys, clock, powered=True, compositor_delay=0):
+    def __init__(self, sys, clock, powered=True, compositor_delay=0, fixed=False):
         self.sys = sys
         self.clock = clock
+        self.fixed = fixed
         self.powered = powered  # what DSTS SCREENPAD_POWER reads back
-        self.lit = not powered
+        self.lit = False if fixed else not powered
         self.calls = []  # ("LIGHT" | "POWER=0", connector enabled?)
         self.compositor_delay = compositor_delay
         self.enable_at = None
@@ -211,6 +229,12 @@ class FakeAsusWmi:
 
     def update_status(self):
         bl_power = int(self.sys.read(os.path.join(self.bl, "bl_power")))
+        if self.fixed:
+            if bl_power not in (0, 4):
+                raise OSError(22, "Invalid screenpad backlight power state")
+            self.lit = bl_power == 0
+            self.calls.append(("ON" if self.lit else "OFF", self.enabled()))
+            return
         reported = 0 if self.powered else 4
         if bl_power != reported:
             call = "LIGHT" if reported != 0 else "POWER=0"
@@ -262,10 +286,13 @@ class Base(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.reads = []
 
-    def make(self, euid=0, edid_by_bus=None, powered=True, compositor_delay=0, **kw):
-        self.sys = FakeSys(self.tmp.name, **kw)
+    def make(self, euid=0, edid_by_bus=None, powered=True, compositor_delay=0, fixed=False, **kw):
+        # A fresh root for each call, so one test can make several machines.
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.sys = FakeSys(self.tmp.name, module=FIXED_MODULE if fixed else LEGACY_MODULE, **kw)
         self.time = FakeClock()
-        self.wmi = FakeAsusWmi(self.sys, self.time, powered, compositor_delay)
+        self.wmi = FakeAsusWmi(self.sys, self.time, powered, compositor_delay, fixed)
         patch = mock.patch.object(system, "write_attr", self.wmi.write_attr)
         patch.start()
         self.addCleanup(patch.stop)
@@ -292,6 +319,7 @@ class Base(unittest.TestCase):
             i2c_read=i2c_read,
             clock=self.time.clock,
             run=self.ran.append,
+            release=RELEASE,
         )
         return self.sys
 

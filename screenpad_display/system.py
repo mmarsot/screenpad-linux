@@ -51,7 +51,15 @@ class Env:
     """Filesystem root and side effects, replaceable in tests."""
 
     def __init__(
-        self, root="/", sleep=time.sleep, euid=os.geteuid, i2c_read=read_edid_i2c, clock=time.monotonic, run=None
+        self,
+        root="/",
+        sleep=time.sleep,
+        euid=os.geteuid,
+        i2c_read=read_edid_i2c,
+        clock=time.monotonic,
+        run=None,
+        capture=None,
+        release=None,
     ):
         self.root = root
         self.sleep = sleep
@@ -59,6 +67,11 @@ class Env:
         self.i2c_read = i2c_read
         self.clock = clock
         self.run = run or (lambda argv: subprocess.run(argv, check=True))
+        # A command's standard output, as bytes.
+        self.capture = capture or (lambda argv: subprocess.run(argv, check=True, capture_output=True).stdout)
+        self.release = release or os.uname().release
+        # The bl_power polarity of this kernel, found once (polarity.py).
+        self.polarity = None
 
     def path(self, *parts):
         return os.path.join(self.root, *(p.lstrip("/") for p in parts))

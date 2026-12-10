@@ -1,6 +1,7 @@
 #!/bin/sh
 # systemd-sleep hook: re-light the ScreenPad after resume, or keep it dark if
-# 'screenpad dark' (Fn+F6 through the touch bar) turned it off.
+# 'screenpad dark' (Fn+F6 through the touch bar) turned it off. Which bl_power
+# value means dark is the running kernel's business (screenpad polarity).
 #
 # Hooks run inside systemd-suspend.service, before nvidia-resume.service has
 # brought the GPU back, and their children are killed when it finishes. So

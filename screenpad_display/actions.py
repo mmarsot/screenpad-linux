@@ -10,8 +10,6 @@ from . import system
 from .common import (
     ACTIVE_FLAG,
     BACKLIGHT,
-    BL_POWER_OFF,
-    BL_POWER_ON,
     DDC_RETRY_DELAY,
     DRM_CLASS,
     DRM_EDID_FIRMWARE,
@@ -34,9 +32,12 @@ from .lockdown import (
     install_firmware,
     set_runtime_firmware,
 )
+from .polarity import LEGACY, polarity
 from .system import read_bytes, read_text, write_file
 
-# On the UX480FD the ScreenPad shows a picture after asus-wmi sends
+# What bl_power does depends on the kernel's asus-wmi (polarity.py).
+#
+# Legacy: on the UX480FD the ScreenPad shows a picture after asus-wmi sends
 # SCREENPAD_POWER=0 and goes dark after any SCREENPAD_LIGHT write, which also
 # makes the firmware report it powered. asus-wmi compares the new bl_power with
 # the power it reads back: it sends POWER=0 only when bl_power becomes 4 while
@@ -46,24 +47,32 @@ from .system import read_bytes, read_text, write_file
 # core calls that on every brightness write but on a bl_power write only when
 # the value changes. Nothing times out: the panel stays lit until the next
 # LIGHT write.
+#
+# Fixed (Ubuntu 7.0.0-45 and later): bl_power 0 powers the panel on and keeps
+# it on, 4 powers it off, whatever the firmware reports and whatever is
+# written to brightness.
 
 
 def darken(env):
     bl = env.path(BACKLIGHT)
-    system.write_attr(os.path.join(bl, "bl_power"), str(BL_POWER_ON))
-    # bl_power may already be 0; a brightness write always reaches
-    # update_status, which then sends LIGHT whatever the firmware reports.
-    system.write_attr(os.path.join(bl, "brightness"), read_text(os.path.join(bl, "brightness")) or "128")
+    pol = polarity(env)
+    system.write_attr(os.path.join(bl, "bl_power"), pol.dark)
+    if pol.name == LEGACY:
+        # bl_power may already be 0; a brightness write always reaches
+        # update_status, which then sends LIGHT whatever the firmware reports.
+        system.write_attr(os.path.join(bl, "brightness"), read_text(os.path.join(bl, "brightness")) or "128")
 
 
 def light(env, gap=RELIGHT_GAP):
-    # LIGHT first, even from bl_power 0 with the firmware reporting unpowered,
-    # where a bl_power write alone would send nothing. It leaves the panel dark
-    # and the firmware reporting powered.
+    pol = polarity(env)
+    # Dark first, even from the lit value, where a bl_power write alone would
+    # send nothing (the backlight core skips an unchanged value): legacy
+    # leaves the panel dark and the firmware reporting powered, fixed powers it
+    # off.
     darken(env)
     env.sleep(gap)
-    # SCREENPAD_POWER=0: picture.
-    system.write_attr(env.path(BACKLIGHT, "bl_power"), str(BL_POWER_OFF))
+    # Legacy SCREENPAD_POWER=0, fixed POWER=1 then LIGHT: picture.
+    system.write_attr(env.path(BACKLIGHT, "bl_power"), pol.lit)
 
 
 def set_connector(env, target, state):

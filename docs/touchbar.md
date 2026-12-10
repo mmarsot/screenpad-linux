@@ -116,7 +116,7 @@ Fn+F6, the laptop's touchpad key, turns the ScreenPad's display on and off as we
 | 2 | on | off | dark, and the whole panel is a plain touchpad: no bar, no pages |
 | 3 | on | on | the bar and the pages, as above |
 
-From 3 a press goes to 1, from 1 to 2, from 2 to 3. Nothing counts presses: the daemon reads where you are from GNOME's touchpad setting (`org.gnome.desktop.peripherals.touchpad send-events`) and the ScreenPad's backlight (`bl_power` 4 is lit), and a press goes on from there. Only presses change the display, and the cycle stays right after anything else changes them:
+From 3 a press goes to 1, from 1 to 2, from 2 to 3. Nothing counts presses: the daemon reads where you are from GNOME's touchpad setting (`org.gnome.desktop.peripherals.touchpad send-events`) and the ScreenPad's backlight (`bl_power`, which says lit with 4 or with 0 depending on the kernel's asus-wmi: the daemon asks `screenpad polarity` once, see [the display page](display.md#which-kernel-the-bl_power-polarity)), and a press goes on from there. If it cannot ask, it takes the display as lit, so the bar stays up. Only presses change the display, and the cycle stays right after anything else changes them:
 
 - **The touchpad turned off elsewhere** (Settings > Mouse & Touchpad, or a reboot with it left off) leaves the display as it is; the next press goes to state 2.
 - **Resume** keeps a display Fn+F6 turned off dark (the resume hook runs `screenpad replug --keep-dark`). **A reboot** lights it again with `screenpad on`.
