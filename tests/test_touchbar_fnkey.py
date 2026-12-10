@@ -296,29 +296,68 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(parse_value("send-events: 'disabled-on-external-mouse'"), "disabled-on-external-mouse")
         self.assertIsNone(parse_value(""))
 
+    def screenpad_stub(self, power, lit, dark, kernel):
+        """A 'screenpad' that answers polarity as the kernel would and writes bl_power on light and dark."""
+        return stub(
+            os.path.join(self.tmp.name, "screenpad"),
+            'if [ "$1" = polarity ]; then echo "polarity" >> "%s"; echo "lit=%s dark=%s kernel=%s"; exit 0; fi\n'
+            % (self.log, lit, dark, kernel)
+            + 'sleep 0.2; echo "$1" >> "%s"; [ "$1" = light ] && echo %s > "%s" || echo %s > "%s"\n'
+            % (self.log, lit, power, dark, power),
+        )
+
     def test_panel_runs_screenpad_and_queues(self):
+        # bl_power reads 4 lit and 0 dark before Ubuntu 7.0.0-45, 0 lit and 4 dark since.
+        for kernel, lit, dark in (("legacy", "4", "0"), ("fixed", "0", "4")):
+            with self.subTest(kernel=kernel):
+                if os.path.exists(self.log):
+                    os.unlink(self.log)
+                power = os.path.join(self.tmp.name, "bl_power")
+                with open(power, "w") as f:
+                    f.write(lit + "\n")
+                panel = Panel(power, [self.screenpad_stub(power, lit, dark, kernel)])
+                self.assertTrue(panel.lit())
+                panel.set(True)
+                self.assertFalse(panel.busy())
+                panel.set(False)
+                self.assertTrue(panel.busy())
+                self.assertFalse(panel.wanted())
+                panel.set(True)  # queued behind the dark
+                self.assertTrue(panel.wanted())
+                self.wait(lambda panel=panel: not panel.busy())
+                self.assertTrue(panel.lit())
+                # The polarity is asked once, not on every read.
+                self.assertEqual(self.logged().split(), ["polarity", "dark", "light"])
+                with open(power, "w") as f:
+                    f.write(dark + "\n")
+                self.assertFalse(panel.lit())
+                os.unlink(power)
+                self.assertTrue(panel.lit())  # no backlight: the bar works as before
+
+    def test_panel_reads_the_value_the_polarity_calls_lit(self):
+        # The regression: on a fixed kernel bl_power 0 is lit, not dark.
+        power = os.path.join(self.tmp.name, "bl_power")
+        panel = Panel(power, [self.screenpad_stub(power, "0", "4", "fixed")])
+        for value, lit in (("0", True), ("4", False)):
+            with open(power, "w") as f:
+                f.write(value + "\n")
+            self.assertEqual(panel.lit(), lit)
+
+    def test_panel_without_a_polarity_reads_as_lit_and_asks_again_later(self):
         power = os.path.join(self.tmp.name, "bl_power")
         with open(power, "w") as f:
-            f.write("4\n")
-        screenpad = stub(
-            os.path.join(self.tmp.name, "screenpad"),
-            'sleep 0.2; echo "$1" >> "%s"; [ "$1" = light ] && echo 4 > "%s" || echo 0 > "%s"\n'
-            % (self.log, power, power),
-        )
-        panel = Panel(power, [screenpad])
-        self.assertTrue(panel.lit())
-        panel.set(True)
-        self.assertFalse(panel.busy())
-        panel.set(False)
-        self.assertTrue(panel.busy())
-        self.assertFalse(panel.wanted())
-        panel.set(True)  # queued behind the dark
-        self.assertTrue(panel.wanted())
-        self.wait(lambda: not panel.busy())
-        self.assertTrue(panel.lit())
-        self.assertEqual(self.logged().split(), ["dark", "light"])
-        os.unlink(power)
-        self.assertTrue(panel.lit())  # no backlight: the bar works as before
+            f.write("0\n")
+        now = [0.0]
+        failing = stub(os.path.join(self.tmp.name, "screenpad"), 'echo polarity >> "%s"; exit 1\n' % self.log)
+        panel = Panel(power, [failing], clock=lambda: now[0])
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertTrue(panel.lit())
+            self.assertTrue(panel.lit())
+            self.assertEqual(self.logged().split(), ["polarity"])  # not asked on every read
+            now[0] = fnkey.POLARITY_RETRY
+            panel.command = [self.screenpad_stub(power, "0", "4", "fixed")]
+            self.assertTrue(panel.lit())  # asked again: bl_power 0 is lit on this kernel
+        self.assertEqual(panel.lit_value, "0")
 
 
 class DaemonTests(unittest.TestCase):
@@ -337,6 +376,23 @@ class DaemonTests(unittest.TestCase):
             self.assertFalse(daemon.want_active())
             self.assertFalse(Daemon(config(), None, flag=os.path.join(d, "none")).want_active())
             self.assertTrue(Daemon(config(), None, flag=flag).want_active())
+
+    def test_the_bar_stays_up_while_bl_power_reads_lit_on_a_fixed_kernel(self):
+        # The regression: bl_power 0 is lit since Ubuntu 7.0.0-45, and the
+        # bar used to read it as dark and let go of the touchpad.
+        with tempfile.TemporaryDirectory() as d, ConfigHome(d):
+            flag = os.path.join(d, "active")
+            open(flag, "w").close()
+            power = os.path.join(d, "bl_power")
+            answer = stub(os.path.join(d, "screenpad"), "echo lit=0 dark=4 kernel=fixed\n")
+            setting = FakeSetting()
+            self.addCleanup(setting.stop)
+            toggle = Toggle(setting, Panel(power, [answer]), find=lambda: None, flag=flag)
+            daemon = Daemon(config(), None, flag=flag, toggle=toggle)
+            for value, wanted in (("0", True), ("4", False), ("0", True)):
+                with open(power, "w") as f:
+                    f.write(value + "\n")
+                self.assertEqual(daemon.want_active(), wanted, value)
 
     def test_the_scene_says_a_press_lit_the_display_at_once(self):
         with tempfile.TemporaryDirectory() as d, ConfigHome(d):

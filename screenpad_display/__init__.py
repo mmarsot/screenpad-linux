@@ -10,7 +10,8 @@ bridge. It needs three things the stock stack does not do:
    parameter and /lib/firmware/screenpad/edid.bin.
 2. The connector forced on.
 3. Lighting through ASUS WMI once a compositor drives the output, by stepping
-   the in-kernel asus_screenpad backlight's bl_power 0 -> 4 (see light()).
+   the in-kernel asus_screenpad backlight's bl_power the way the running
+   kernel's asus-wmi wants (see light() and polarity.py).
 
-Run as root. Commands: on, off, replug, status, capture-edid, grub.
+Run as root. Commands: on, off, replug, light, dark, status, polarity, capture-edid, grub.
 """

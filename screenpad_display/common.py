@@ -39,19 +39,14 @@ EDID_FIRMWARE_PARAM = "drm.edid_firmware"
 # no-op, and "\n" would make every connector request a firmware named "".
 EDID_FIRMWARE_EMPTY = ","
 
-# Backlight bl_power values (FB_BLANK_UNBLANK / FB_BLANK_POWERDOWN). asus-wmi
-# does not map them to SCREENPAD_POWER=1 / =0; see light().
-BL_POWER_ON = 0
-BL_POWER_OFF = 4
-
 EDID_HEADER = b"\x00\xff\xff\xff\xff\xff\xff\x00"
 EDID_BLOCK = 128
 EDID_I2C_ADDR = 0x50
 I2C_SLAVE = 0x0703
 HDMI_OUI = b"\x03\x0c\x00"
 
-# Seconds between the SCREENPAD_LIGHT and SCREENPAD_POWER=0 writes of light().
-# 1 s is what the report proposes; it was not measured on the hardware.
+# Seconds between the two bl_power writes of light(). 1 s is what the report
+# proposes; it was not measured on the hardware.
 RELIGHT_GAP = 1.0
 # Seconds to let the bridge come up after lighting before reading DDC, then
 # how often and how long to keep retrying while it does not answer.

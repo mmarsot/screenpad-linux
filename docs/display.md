@@ -6,9 +6,9 @@ Contents: [How it works](#how-it-works) · [Commands](#commands) · [Secure Boot
 
 ## How it works
 
-On the UX480FD the ScreenPad is an HDMI sink on the GTX 1050 Max-Q (`card0-HDMI-A-2` at the time of writing), behind a Toshiba HDMI-to-MIPI bridge. Linux leaves it black for two reasons:
+On the UX480FD the ScreenPad is an HDMI sink on the GTX 1050 Max-Q (`card0-HDMI-A-2` at the time of writing), behind a Toshiba HDMI-to-MIPI bridge. Linux leaves it black for two reasons (the first depends on the kernel, see [Which kernel](#which-kernel-the-bl_power-polarity)):
 
-1. The panel boots dark. The in-kernel `asus_wmi` driver already exposes `/sys/class/backlight/asus_screenpad`, and writing it issues the ASUS WMI `SCREENPAD_POWER` / `SCREENPAD_LIGHT` calls, but on this unit they do the opposite of what their names say. The panel shows a picture after asus-wmi sends `SCREENPAD_POWER=0`, and goes dark after any `SCREENPAD_LIGHT` write, which also makes the firmware report the panel as powered. asus-wmi never sends `SCREENPAD_POWER=1`. It chooses its call by comparing the new `bl_power` with the power it reads back from the firmware (`update_screenpad_bl_status()` in `drivers/platform/x86/asus-wmi.c`): it sends `POWER=0` only when `bl_power` becomes 4 while the firmware reports powered, `LIGHT` whenever `bl_power` is 0, and nothing when `bl_power` is 4 and the firmware reports unpowered. The backlight core calls it on every `brightness` write, but on a `bl_power` write only when the value changes. So lighting the panel means `bl_power` 0, then 4 about a second later (`echo 4` alone does it when `bl_power` reads 0). Any later `brightness` write or `bl_power` 0 darkens it again. Nothing times out: the panel stays lit until the next `LIGHT` write.
+1. The panel boots dark. The in-kernel `asus_wmi` driver already exposes `/sys/class/backlight/asus_screenpad`, and writing it issues the ASUS WMI `SCREENPAD_POWER` / `SCREENPAD_LIGHT` calls, but on this unit they do the opposite of what their names say. The panel shows a picture after asus-wmi sends `SCREENPAD_POWER=0`, and goes dark after any `SCREENPAD_LIGHT` write, which also makes the firmware report the panel as powered. asus-wmi never sends `SCREENPAD_POWER=1`. It chooses its call by comparing the new `bl_power` with the power it reads back from the firmware (`update_screenpad_bl_status()` in `drivers/platform/x86/asus-wmi.c`): it sends `POWER=0` only when `bl_power` becomes 4 while the firmware reports powered, `LIGHT` whenever `bl_power` is 0, and nothing when `bl_power` is 4 and the firmware reports unpowered. The backlight core calls it on every `brightness` write, but on a `bl_power` write only when the value changes. So on those kernels lighting the panel means `bl_power` 0, then 4 about a second later (`echo 4` alone does it when `bl_power` reads 0). Any later `brightness` write or `bl_power` 0 darkens it again. Nothing times out: the panel stays lit until the next `LIGHT` write. Kernels with the asus-wmi fix of [Which kernel](#which-kernel-the-bl_power-polarity) behave the other way round: `bl_power` 0 lights it and keeps it lit, 4 darkens it.
 2. The bridge's EDID has a wrong checksum on its CTA extension block (on the UX580 sister model, `0x3e` where `0x6f` is correct). The NVIDIA driver rejects the whole EDID and reports the output as disconnected. The bridge needs that original CTA/HDMI block, so a hand-written EDID does not work.
 
 `screenpad on` therefore:
@@ -20,11 +20,24 @@ On the UX480FD the ScreenPad is an HDMI sink on the GTX 1050 Max-Q (`card0-HDMI-
    - **kernel not locked down:** writes it to `/sys/kernel/debug/dri/<card>/<connector>/edid_override`, then forces the connector on (`/sys/class/drm/<connector>/status` ← `on`);
    - **kernel in lockdown** (`/sys/kernel/security/lockdown` shows `[integrity]` or `[confidentiality]`, as it does whenever Secure Boot is on): debugfs is closed, so it copies the EDID to `/lib/firmware/screenpad/edid.bin`, makes sure `drm.edid_firmware` maps the connector to that file (setting it for the current boot if the boot parameter is not there yet), re-probes and forces the connector through sysfs (`detect`, then `on`), and checks that the connector now reports an EDID. If the connector has no EDID, it sets the connector back to `detect` and says why.
 5. waits until a compositor has enabled the connector (`/sys/class/drm/<connector>/enabled` reads `enabled`), and logs it if that does not happen within `--wait`;
-6. lights the panel: `bl_power` 0 plus a rewrite of the current `brightness` (`SCREENPAD_LIGHT`: dark, firmware reports powered, whatever state it was in), 1 s pause, then `bl_power` 4 (`SCREENPAD_POWER=0`: picture). Expect about a second of dark before the picture.
+6. lights the panel. On a kernel without the asus-wmi fix: `bl_power` 0 plus a rewrite of the current `brightness` (`SCREENPAD_LIGHT`: dark, firmware reports powered, whatever state it was in), 1 s pause, then `bl_power` 4 (`SCREENPAD_POWER=0`: picture). On a kernel with it: `bl_power` 4 (off), 1 s pause (skipped when it already read 4), then `bl_power` 0 (on). Expect about a second of dark before the picture.
 
-`screenpad off` undoes it: resets the override (when debugfs is usable), drops its entry from the runtime `drm.edid_firmware` value, sets the connector back to `detect`, and darkens the panel (`bl_power` 0 plus a `brightness` rewrite, so that a `SCREENPAD_LIGHT` call goes out).
+`screenpad off` undoes it: resets the override (when debugfs is usable), drops its entry from the runtime `drm.edid_firmware` value, sets the connector back to `detect`, and darkens the panel (without the asus-wmi fix `bl_power` 0 plus a `brightness` rewrite, so that a `SCREENPAD_LIGHT` call goes out; with it `bl_power` 4).
 
 Nothing persists across a reboot unless the systemd unit is installed or the boot parameter is applied.
+
+### Which kernel: the `bl_power` polarity
+
+Ubuntu 7.0.0-45 and later (upstream asus-wmi commits "fix unclear usage of `bd->props.power`" and "fix screenpad power state detection", which Ubuntu backported from stable) swapped what `bl_power` 0 and 4 do on the ScreenPad. Ubuntu 7.0.0-28 to -44 and any 7.x without the fix keep the older behaviour above:
+
+| | `bl_power` lit | `bl_power` dark | `light` writes | `dark` writes |
+|---|---|---|---|---|
+| without the fix (`legacy`) | 4 | 0 | 0 and a `brightness` rewrite, pause, 4 | 0 and a `brightness` rewrite |
+| with the fix (`fixed`) | 0 | 4 | 4, pause (none if it read 4), 0 | 4 |
+
+On the fixed kernel the legacy sequence lights the panel for the pause and then darkens it, which looks like a panel that lights and goes dark. `light` writes 4 first even when `bl_power` already reads 0, because the backlight core skips a write that does not change the value.
+
+The tool tells them apart without touching the panel: only the fixed `asus-wmi.ko` contains the string `Invalid screenpad backlight power state` (the warning it prints for a `bl_power` that is neither 0 nor 4). It looks for the module of the running kernel (`/lib/modules/$(uname -r)/…/asus-wmi.ko`, plain or compressed with zstd, xz or gzip, reading zstd through the `zstd` command that Ubuntu ships) and decompresses it in memory once per command. The Ubuntu build number was not used (it breaks on other distributions and on rebuilt kernels) and neither was a calibration (nothing the tool can read tells whether the panel is lit). If the module cannot be read, it logs that and assumes the fixed polarity, the one every newer kernel has. `screenpad status` shows the polarity, and `screenpad polarity` prints it as `lit=0 dark=4 kernel=fixed`, which the [touch bar](touchbar.md#fnf6-touchpad-and-display) reads to know whether the display is lit.
 
 ## Commands
 
@@ -32,19 +45,20 @@ All of them refuse to run on any machine other than the UX480FD. Everything exce
 
 | Command | What it does |
 |---|---|
-| `screenpad status` | Shows what it found: backlight, NVIDIA card and connector (with its EDID size), DDC buses, debugfs, lockdown state, `drm.edid_firmware` on the kernel command line and at runtime, saved EDID, `/lib/firmware/screenpad/edid.bin`. Writes nothing. |
+| `screenpad polarity` | Prints which `bl_power` values mean lit and dark on this kernel (`lit=0 dark=4 kernel=fixed`), for the touch bar. Writes nothing. |
+| `screenpad status` | Shows what it found: backlight and polarity, NVIDIA card and connector (with its EDID size), DDC buses, debugfs, lockdown state, `drm.edid_firmware` on the kernel command line and at runtime, saved EDID, `/lib/firmware/screenpad/edid.bin`. Writes nothing. |
 | `screenpad capture-edid` | Lights the panel, reads the EDID over DDC (retrying for about 9 s), fixes the checksums, saves `/var/lib/screenpad/edid.bin` and `/lib/firmware/screenpad/edid.bin`. |
 | `screenpad capture-edid --from FILE` | Same, but takes the EDID from a file instead of DDC. |
 | `screenpad on` | EDID (debugfs override or `drm.edid_firmware`), connector on, wait for a compositor to enable it, light. Captures the EDID first if none is saved. |
 | `screenpad off` | The rollback: reset override / runtime `edid_firmware` entry, `detect`, darken. |
-| `screenpad replug` | Connector off, 1 s, EDID, connector on, wait for a compositor to enable it, light. Used after resume. `--if-active` makes it do nothing unless `on` ran since boot; `--keep-dark` darkens instead of lighting when `dark` had turned the panel off (`bl_power` reads 0 while it is on), which the resume hook uses so Fn+F6's choice survives a suspend. |
-| `screenpad light` | Lights the panel again after `dark` (the same two `bl_power` writes as `on`), leaving the connector and the EDID alone. Refuses unless `on` ran. |
-| `screenpad dark` | Turns the panel's backlight off (`bl_power` 0 and a `brightness` rewrite), leaving the connector forced on and the ScreenPad on: the monitor stays connected and driven by the GPU, GNOME keeps it as a monitor, and the touch bar lets go of the touchpad. `sudo screenpad off` disconnects it. |
+| `screenpad replug` | Connector off, 1 s, EDID, connector on, wait for a compositor to enable it, light. Used after resume. `--if-active` makes it do nothing unless `on` ran since boot; `--keep-dark` darkens instead of lighting when `dark` had turned the panel off (`bl_power` reads its dark value while it is on: 0, or 4 on the fixed kernel), which the resume hook uses so Fn+F6's choice survives a suspend. |
+| `screenpad light` | Lights the panel again after `dark` (the same `bl_power` writes as `on`), leaving the connector and the EDID alone. Refuses unless `on` ran. |
+| `screenpad dark` | Turns the panel's backlight off (`bl_power` 0 and a `brightness` rewrite, or 4 on the fixed kernel), leaving the connector forced on and the ScreenPad on: the monitor stays connected and driven by the GPU, GNOME keeps it as a monitor, and the touch bar lets go of the touchpad. `sudo screenpad off` disconnects it. |
 | `screenpad grub [show]` | Prints the exact `/etc/default/grub` line before and after, and how to apply or remove it. Writes nothing. |
 | `screenpad grub apply` | Adds `drm.edid_firmware=HDMI-A-2:screenpad/edid.bin` to `GRUB_CMDLINE_LINUX_DEFAULT`, keeps a copy of the original as `/etc/default/grub.screenpad-backup`, runs `update-grub`. Takes effect at the next boot. |
 | `screenpad grub remove` | Deletes exactly that parameter again and runs `update-grub`. |
 
-`on`, `replug` and `capture-edid` take `--wait SECONDS` (default 10), the time to wait for the card and backlight and, for `on` and `replug`, also for the compositor, in all. They and `light` also take `--relight-gap SECONDS` (default 1), the pause between the two `bl_power` writes that light the panel. 1 s was proposed, not measured; if the panel stays dark after `on` but lights with a lone `echo 4`, try a longer gap. If the dGPU ever exposes more than one HDMI connector, choose one with `screenpad --connector HDMI-A-2 on`; `grub` uses the same option.
+`on`, `replug` and `capture-edid` take `--wait SECONDS` (default 10), the time to wait for the card and backlight and, for `on` and `replug`, also for the compositor, in all. They and `light` also take `--relight-gap SECONDS` (default 1), the pause between the two `bl_power` writes that light the panel. 1 s was proposed, not measured; on a kernel without the fix, if the panel stays dark after `on` but lights with a lone `echo 4`, try a longer gap. If the dGPU ever exposes more than one HDMI connector, choose one with `screenpad --connector HDMI-A-2 on`; `grub` uses the same option.
 
 ## Secure Boot (kernel lockdown)
 
@@ -111,13 +125,19 @@ If `/etc/default/grub.d/kdump-tools.cfg` exists (it comes with `kdump-tools`), i
 
 ## If the panel stays dark
 
-Nothing times out: the panel goes dark only after a `SCREENPAD_LIGHT` write, that is any `brightness` write or `bl_power` 0 (see [How it works](#how-it-works)). If it ever stays dark, this one line relights it:
+Nothing times out. On a kernel with the asus-wmi fix (`screenpad status` says `fixed`; `uname -r` is 7.0.0-45 or later on Ubuntu) the panel is lit while `bl_power` reads 0 and goes dark when it is set to 4, so this relights it, and a plain `screenpad light` does too:
+
+```sh
+echo 0 | sudo tee /sys/class/backlight/asus_screenpad/bl_power
+```
+
+If `screenpad light` lights it for about a second and it goes dark, the tool took the wrong polarity: send `screenpad status`, `uname -r` and `lsmod | grep asus` with the report. On a kernel without the fix the panel goes dark only after a `SCREENPAD_LIGHT` write, that is any `brightness` write or `bl_power` 0 (see [How it works](#how-it-works)), and this one line relights it:
 
 ```sh
 echo 4 | sudo tee /sys/class/backlight/asus_screenpad/bl_power
 ```
 
-It does nothing if `bl_power` already reads 4; `sudo screenpad replug` relights it from any state. If it lights only that way, try `sudo screenpad on --relight-gap 2`. Also check that `screenpad status` shows the saved EDID with `1080x1920 @ 60.70 Hz` and `HDMI VSDB`.
+It does nothing there if `bl_power` already reads 4; `sudo screenpad replug` relights it from any state on either kernel. If it lights only that way, try `sudo screenpad on --relight-gap 2`. Also check that `screenpad status` shows the saved EDID with `1080x1920 @ 60.70 Hz` and `HDMI VSDB`.
 
 - **`has no EDID` with the boot parameter applied:** nvidia-drm did not take it; see [If nvidia-drm does not take it](#if-nvidia-drm-does-not-take-it).
 - **Never reports connected:** roll back, then get the DSDT (`sudo acpidump -b && iasl -d dsdt.dat && grep -n -iE '50031|50032' dsdt.dsl`) to check whether your unit's power method needs another WMI device ID.
@@ -133,7 +153,7 @@ The same steps by hand, if the CLI itself is the problem (replace `card0`, `HDMI
 ```sh
 printf , | sudo tee /sys/module/drm/parameters/edid_firmware  # clears the runtime value; printf, not echo (see above); a reboot also clears it
 echo detect | sudo tee /sys/class/drm/card0-HDMI-A-2/status
-echo 0 | sudo tee /sys/class/backlight/asus_screenpad/bl_power   # darkens it, then a brightness rewrite makes sure:
+echo 0 | sudo tee /sys/class/backlight/asus_screenpad/bl_power   # darkens it (on a fixed kernel use 4 and skip the next line), then a brightness rewrite makes sure:
 cat /sys/class/backlight/asus_screenpad/brightness | sudo tee /sys/class/backlight/asus_screenpad/brightness
 sudo sed -i 's| drm.edid_firmware=HDMI-A-2:screenpad/edid.bin||' /etc/default/grub && sudo update-grub
 ```
@@ -144,7 +164,7 @@ Without lockdown, reset the debugfs override instead of the parameter:
 D=/sys/kernel/debug/dri/0000:02:00.0/HDMI-A-2
 sudo sh -c "printf reset > $D/edid_override"    # printf, not echo: the kernel only accepts exactly "reset"
 echo detect | sudo tee /sys/class/drm/card0-HDMI-A-2/status
-echo 0 | sudo tee /sys/class/backlight/asus_screenpad/bl_power   # darkens it, then a brightness rewrite makes sure:
+echo 0 | sudo tee /sys/class/backlight/asus_screenpad/bl_power   # darkens it (on a fixed kernel use 4 and skip the next line), then a brightness rewrite makes sure:
 cat /sys/class/backlight/asus_screenpad/brightness | sudo tee /sys/class/backlight/asus_screenpad/brightness
 ```
 
