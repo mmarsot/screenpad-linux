@@ -16,8 +16,6 @@ for the running kernel tells them apart without touching the panel. The
 touch bar reads the answer with 'screenpad polarity'.
 """
 
-import gzip
-import lzma
 import os
 import subprocess
 from dataclasses import dataclass
@@ -27,9 +25,7 @@ from .system import read_bytes, read_text
 
 MARKER = b"Invalid screenpad backlight power state"
 MODULE_DIR = "lib/modules"
-MODULE_NAME = "asus-wmi.ko"
-# Where Ubuntu and Debian put it, tried before searching the whole tree.
-MODULE_PATH = "kernel/drivers/platform/x86/" + MODULE_NAME
+MODULE_PATH = "kernel/drivers/platform/x86/asus-wmi.ko"
 
 LEGACY = "legacy"
 FIXED = "fixed"
@@ -49,14 +45,8 @@ POLARITIES = {
 
 
 def module_files(env, release):
-    root = env.path(MODULE_DIR, release)
-    found = [os.path.join(root, MODULE_PATH + ext) for ext in ("", ".zst", ".xz", ".gz")]
-    found = [p for p in found if os.path.isfile(p)]
-    if found:
-        return found
-    for base, _dirs, names in os.walk(root):
-        found += [os.path.join(base, n) for n in sorted(names) if n.startswith(MODULE_NAME)]
-    return found
+    path = env.path(MODULE_DIR, release, MODULE_PATH)
+    return [p for p in (path, path + ".zst") if os.path.isfile(p)]
 
 
 def module_bytes(env, path):
@@ -66,10 +56,6 @@ def module_bytes(env, path):
     data = read_bytes(path)
     if data is None:
         raise OSError("cannot read %s" % path)
-    if path.endswith(".xz"):
-        return lzma.decompress(data)
-    if path.endswith(".gz"):
-        return gzip.decompress(data)
     return data
 
 
@@ -80,7 +66,7 @@ def detect(env):
     for path in module_files(env, release):
         try:
             data = module_bytes(env, path)
-        except (OSError, ValueError, EOFError, lzma.LZMAError, subprocess.CalledProcessError) as e:
+        except (OSError, subprocess.CalledProcessError) as e:
             errors.append("%s: %s" % (path, e))
             continue
         return POLARITIES[FIXED if MARKER in data else LEGACY]

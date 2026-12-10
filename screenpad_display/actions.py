@@ -32,7 +32,7 @@ from .lockdown import (
     install_firmware,
     set_runtime_firmware,
 )
-from .polarity import LEGACY, is_dark, polarity
+from .polarity import LEGACY, polarity
 from .system import read_bytes, read_text, write_file
 
 # What bl_power does depends on the kernel's asus-wmi (polarity.py).
@@ -65,15 +65,12 @@ def darken(env):
 
 def light(env, gap=RELIGHT_GAP):
     pol = polarity(env)
-    was_dark = is_dark(env)
     # Dark first, even from the lit value, where a bl_power write alone would
     # send nothing (the backlight core skips an unchanged value): legacy
     # leaves the panel dark and the firmware reporting powered, fixed powers it
     # off.
     darken(env)
-    # A panel that was already dark needs no time to power down.
-    if pol.name == LEGACY or not was_dark:
-        env.sleep(gap)
+    env.sleep(gap)
     # Legacy SCREENPAD_POWER=0, fixed POWER=1 then LIGHT: picture.
     system.write_attr(env.path(BACKLIGHT, "bl_power"), pol.lit)
 

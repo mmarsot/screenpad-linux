@@ -8,13 +8,11 @@ run against.
 Run with: python3 -m unittest discover -s tests"""
 
 import contextlib
-import gzip
 import io
-import lzma
 import os
 import subprocess
 
-from screenpad_support import FIXED_MODULE, LEGACY_MODULE, MODULE_PATH, RELEASE, Base, tsb_edid
+from screenpad_support import FIXED_MODULE, LEGACY_MODULE, MODULE_PATH, Base, tsb_edid
 
 from screenpad_display.common import RELIGHT_GAP
 from screenpad_display.polarity import FIXED, LEGACY, detect, polarity
@@ -38,14 +36,6 @@ class DetectTests(Base):
                 self.sys.write(MODULE_PATH, module)
                 self.assertEqual(detect(self.env).name, expected)
 
-    def test_compressed_modules(self):
-        for ext, pack in ((".xz", lzma.compress), (".gz", gzip.compress)):
-            for module, expected in ((LEGACY_MODULE, LEGACY), (FIXED_MODULE, FIXED)):
-                with self.subTest(ext=ext, expected=expected):
-                    self.make()
-                    self.put("asus-wmi.ko" + ext, pack(module.encode()))
-                    self.assertEqual(detect(self.env).name, expected)
-
     def test_a_zst_module_is_read_with_zstd(self):
         for module, expected in ((LEGACY_MODULE, LEGACY), (FIXED_MODULE, FIXED)):
             with self.subTest(expected=expected):
@@ -60,12 +50,6 @@ class DetectTests(Base):
                 self.env.capture = capture
                 self.assertEqual(detect(self.env).name, expected)
                 self.assertEqual(seen, [["zstd", "-dc", path]])
-
-    def test_a_module_outside_the_usual_place_is_found(self):
-        self.make()
-        os.unlink(self.sys.p(MODULE_PATH))
-        self.sys.write("lib/modules/%s/updates/dkms/asus-wmi.ko" % RELEASE, FIXED_MODULE)
-        self.assertEqual(detect(self.env).name, FIXED)
 
     def test_only_the_running_kernels_module_counts(self):
         self.make()  # legacy for the running release
@@ -84,7 +68,6 @@ class DetectTests(Base):
             ("no module", None, None),
             ("zstd fails", "asus-wmi.ko.zst", failing),
             ("no zstd", "asus-wmi.ko.zst", missing),
-            ("bad xz", "asus-wmi.ko.xz", None),
         ):
             with self.subTest(name):
                 self.make()
@@ -195,19 +178,19 @@ class FixedPanelTests(Base):
         self.assertEqual(s.read(BL + "brightness"), b"255")
         self.assertEqual([c for c, _ in self.wmi.calls], ["OFF"])
         self.assertEqual(self.time.sleeps, [])
-        # Lighting a dark panel needs no time to power down first.
+        # Lighting a dark panel: dark again (already 4, so nothing sent), the gap, then on.
         self.assertEqual(self.run_cli("light")[0], 0)
         self.assertTrue(self.wmi.lit)
         self.assertEqual(self.bl_power(), b"0")
         self.assertEqual([c for c, _ in self.wmi.calls], ["OFF", "ON"])
-        self.assertEqual(self.time.sleeps, [])
+        self.assertEqual(self.time.sleeps, [RELIGHT_GAP])
         # A lit one is switched off, given the gap, and switched on: a bl_power 0 write alone
         # sends nothing, the backlight core skipping an unchanged value.
         self.assertEqual(self.run_cli("light")[0], 0)
         self.assertTrue(self.wmi.lit)
         self.assertEqual(self.bl_power(), b"0")
         self.assertEqual([c for c, _ in self.wmi.calls], ["OFF", "ON", "OFF", "ON"])
-        self.assertEqual(self.time.sleeps, [RELIGHT_GAP])
+        self.assertEqual(self.time.sleeps, [RELIGHT_GAP, RELIGHT_GAP])
         self.assertEqual(s.read("sys/class/drm/card0-HDMI-A-2/status"), b"on")
         self.assertTrue(os.path.exists(s.p("run/screenpad/active")))
 
